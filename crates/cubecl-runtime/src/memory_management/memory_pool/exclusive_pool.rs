@@ -244,16 +244,37 @@ impl MemoryPool for ExclusiveMemoryPool {
 
     fn find(&self, binding: &ManagedMemoryBinding) -> Result<&Slice, IoError> {
         let binding_descriptor = binding.descriptor();
+        let id = binding_descriptor.id;
         let page_index = binding_descriptor.page();
 
-        let page = self
+        // The cached `page` index is only a hint. `cleanup` renumbers pages and
+        // writes the new index into each page's *current* `slice.handle` only, so
+        // a binding whose descriptor has diverged from the page's handle (e.g.
+        // after a `bind`) keeps a stale index. Validate against the id — the
+        // source of truth, as the `assert_eq!` in `MemoryManagement::find` already
+        // treats it — before trusting the hint.
+        if let Some(page) = self.pages.get(page_index) {
+            if page.slice.handle.descriptor().id == id {
+                return Ok(&page.slice);
+            }
+        }
+
+        // Stale hint: re-resolve by id and repair the cache so later lookups take
+        // the fast path. A genuinely retired binding matches no page and yields a
+        // clean `NotFound`, which callers must degrade on rather than `unwrap`.
+        match self
             .pages
-            .get(page_index)
-            .ok_or_else(|| IoError::NotFound {
+            .iter()
+            .position(|page| page.slice.handle.descriptor().id == id)
+        {
+            Some(found) => {
+                binding_descriptor.update_page(found as u16);
+                Ok(&self.pages[found].slice)
+            }
+            None => Err(IoError::NotFound {
                 backtrace: BackTrace::capture(),
                 reason: alloc::format!("Memory page {} doesn't exist", page_index).into(),
-            })?;
-
-        Ok(&page.slice)
+            }),
+        }
     }
 }

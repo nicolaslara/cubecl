@@ -148,10 +148,22 @@ impl EventStreamBackend for CudaStreamBackend {
     }
 
     fn handle_cursor(stream: &Self::Stream, binding: &Binding) -> u64 {
-        stream
-            .memory_management_gpu
-            .get_cursor(binding.memory.clone())
-            .unwrap()
+        match stream.memory_management_gpu.get_cursor(binding.memory.clone()) {
+            Ok(cursor) => cursor,
+            // A cross-stream binding can reference a buffer that has already been
+            // retired or renumbered on its origin stream. Aborting the whole
+            // dispatch thread on `.unwrap()` here is what surfaced as the
+            // `Memory page N doesn't exist` panic under batched serving. Degrade
+            // instead: returning the maximum cursor forces synchronization with
+            // the origin stream, which is the conservative choice — it can never
+            // *under*-synchronize, only do a redundant flush in the rare miss.
+            Err(err) => {
+                log::warn!(
+                    "handle_cursor: unresolved cross-stream binding ({err:?}); forcing sync"
+                );
+                u64::MAX
+            }
+        }
     }
 
     fn is_healthy(stream: &Self::Stream) -> bool {
