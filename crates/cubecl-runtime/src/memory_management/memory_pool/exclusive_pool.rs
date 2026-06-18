@@ -233,11 +233,27 @@ impl MemoryPool for ExclusiveMemoryPool {
         cursor: u64,
     ) -> Result<(), IoError> {
         let id_old = old.descriptor();
-        let page = &mut self.pages[id_old.page()];
-        new.descriptor().update_location(id_old.location());
+        let old_page = id_old.page();
+        let old_location = id_old.location();
+        let page = &mut self.pages[old_page];
+        new.descriptor().update_location(old_location);
 
         page.slice.handle = new;
         page.slice.cursor = cursor;
+
+        // The page no longer references `old`'s descriptor. If anything other
+        // than the `old` handle below still does, those are live bindings we are
+        // stranding — exactly the invariant break behind the stale-page crash.
+        // This predicate is false for every well-behaved bind (`old` is a fresh
+        // throwaway), so the capture only ever runs on the pathological case.
+        #[cfg(feature = "debug-mem")]
+        {
+            let strong_count = old.descriptor_strong_count();
+            if strong_count > 1 {
+                old.descriptor()
+                    .record_orphan_bind(cursor, old_page as u16, strong_count);
+            }
+        }
 
         Ok(())
     }
@@ -246,6 +262,13 @@ impl MemoryPool for ExclusiveMemoryPool {
         let binding_descriptor = binding.descriptor();
         let page_index = binding_descriptor.page();
 
+        // UNFIXED on purpose (this is the a3079130 diagnostics branch): the cached
+        // page index is trusted blindly. An out-of-bounds index gives the
+        // "Memory page N doesn't exist" miss; an in-bounds-but-stale index returns
+        // the *wrong* survivor's slice, which the caller-side check in
+        // `MemoryManagement::find` then rejects. We deliberately do NOT validate the
+        // id here (that's the eb02b992 workaround) — we want the real buggy path to
+        // run so the instrumentation can name where the stale binding came from.
         let page = self
             .pages
             .get(page_index)
