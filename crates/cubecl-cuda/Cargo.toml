@@ -21,11 +21,15 @@ default = [
     "cubecl-runtime/default",
     "cubecl-common/default",
     "cubecl-core/default",
+    # DIAGNOSTICS BRANCH: default-on so the bench picks it up through `[patch]`
+    # without enabling a fork-only feature (cargo can't enable that pre-patch).
+    # Only captures on the pathological orphaning-bind path, so it's quiet
+    # otherwise. Remove from `default` before merging anywhere non-diagnostic.
+    "debug-mem",
 ]
 ptx-wmma = []
-# Forwards to `cubecl-runtime/debug-mem`; diagnostic builds only. See that
-# feature for details. Enable on the Modal/burn-lm patch build to capture the
-# orphaning-bind backtrace behind the "Memory page N doesn't exist" crash.
+# Forwards to `cubecl-runtime/debug-mem`. See that feature for details. Captures
+# the orphaning-bind backtrace behind the "Memory page N doesn't exist" crash.
 debug-mem = ["cubecl-runtime/debug-mem"]
 std = [
     "cubecl-runtime/std",
